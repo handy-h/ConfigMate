@@ -2,7 +2,7 @@
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
 
-A native macOS app (SwiftUI) that automatically scans config files of common tools and backs the ones you pick into a zip archive. On a new machine or after a reinstall, choose an archive, review its items, and confirm the restore. Bilingual UI (Simplified Chinese / English) following the system language, with a manual switch in Settings. Current version: 1.2.0.
+A native macOS app (SwiftUI) that automatically scans config files of common tools and backs the ones you pick into a zip archive. On a new machine or after a reinstall, choose an archive, review its items, and confirm the restore. Bilingual UI (Simplified Chinese / English) following the system language, with a manual switch in Settings. Since 1.3.0, a Config tab edits common settings of popular tools graphically. Current version: 1.3.0.
 
 ## Download
 
@@ -19,6 +19,17 @@ Releases are automated: pushing a `vX.Y.Z` tag matching the project's `MARKETING
 - **Merge-style restore**: pick a zip, review and select items from the manifest; directory structure is rebuilt before files are written; existing configs are first saved to an operation-specific directory under `~/Library/Application Support/ConfigMate/PreRestore/`. Manifest/zip paths and symlinks are validated. Backups made by v1.0 still restore. Restore **merges rather than mirrors**: it writes only files/directories listed in the archive and does not delete newer files that are absent from that archive. Such files can remain active and need your review.
 - **Change hints**: remembers each item's SHA256 from the last successful backup (directory structure included) and marks items as changed / unchanged / never backed up.
 - **Secret protection**: SSH, GPG, cloud credentials, private keys, and pure-credential files are excluded. Explicitly supported files such as `.npmrc` and Docker `config.json` follow the separate redaction rules below and enter only in redacted form; these are deliberately different behaviors. Caches, logs, `*.bak*` files and `.git` are excluded automatically.
+
+## Graphical config editor (new in 1.3.0)
+
+The Config tab provides curated settings panels for seven tools: **Ghostty, Helix, npm, Go, kitty, fish, and zsh**. It is not a generic text editor; only frequent, low-risk, well-understood settings are exposed:
+
+- **Faithful editing**: only target lines change; comments, blank lines, unknown keys and ordering are preserved. "Unset (tool default)" is distinct from "explicitly set"; resetting to default deletes the line. Duplicate keys, inline tables, multi-line values and other forms that cannot be modeled exactly are marked read-only instead of guessed.
+- **Safe writes**: review a diff before saving; the original file is backed up under `~/Library/Application Support/ConfigMate/PreEdit/` (per-file, 700/600 permissions) with one-click rollback; external changes during editing raise a conflict and keep your draft; writes never leave the home directory, and credential lines are never shown, never enter the diff, and are preserved byte-for-byte.
+- **Theme and action pickers**: Ghostty/Helix themes are searched from themes actually installed on this machine (custom names still allowed); Ghostty/kitty keybindings offer an action list with descriptions plus press-to-record key input.
+- **Managed shell snippets**: your own scripts are never rewritten. fish gets `conf.d/configmate.fish`; zsh gets its own snippet file plus a reference line in `.zshrc`. Existing alias/PATH/EDITOR settings can be scanned read-only and imported selectively, originals untouched.
+
+See [docs/gui-config-design.md](docs/gui-config-design.md) for the design and safety model.
 
 ## Development tool settings & redaction
 
@@ -65,7 +76,9 @@ No third-party dependencies: archiving shells out to the system `/usr/bin/zip` a
 | `StateStore` | Local state: last-backup hashes, custom items, PreRestore directory (Application Support) |
 | `L10n` | zh/en string table; follows the system or a manual preference, effective immediately |
 | `AppState` | UI state and action orchestration: scan, selection, backup, restore, custom items |
-| `ContentView` | SwiftUI UI: backup/restore tabs, search filtering, language menu, settings |
+| `ConfigEditor` | Graphical config engine: per-tool setting definitions, faithful line-level parsing/rewriting (key=value, TOML, space-separated, shell snippets), theme discovery, import scanning, PreEdit backup and rollback |
+| `ToolConfigView` | Config tab UI: tool list, settings form, diff preview, key recording, existing-settings import |
+| `ContentView` | SwiftUI UI: backup/restore/config tabs, search filtering, language menu, settings |
 | `SelfTest` | Debug-only hidden checks: `--self-test` fake-home full cycle; `--scan-only` read-only scan of the real home |
 
 Data flow (backup): `Scanner` → user selection → `BackupEngine` staging + directory rebuild → manifest + environment report → zip. Restore writes with the **merge semantics** above, plus PreRestore saving and path validation.
