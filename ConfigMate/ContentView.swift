@@ -18,13 +18,21 @@ struct ContentView: View {
             header
             if state.isBusy { operationBar }
             Divider()
-            if tab == 0 {
+            // Keep all tabs alive so unsaved config edits survive
+            // switching to backup/restore and back.
+            ZStack {
                 backupView
-            } else {
+                    .opacity(tab == 0 ? 1 : 0)
+                    .allowsHitTesting(tab == 0)
                 restoreView
+                    .opacity(tab == 1 ? 1 : 0)
+                    .allowsHitTesting(tab == 1)
+                ToolConfigView(state: state)
+                    .opacity(tab == 2 ? 1 : 0)
+                    .allowsHitTesting(tab == 2)
             }
         }
-        .frame(minWidth: 720, minHeight: 520)
+        .frame(minWidth: 840, minHeight: 520)
         .onAppear {
             if !state.hasScanned && !state.isBusy { state.scan() }
         }
@@ -73,10 +81,12 @@ struct ContentView: View {
             Picker("", selection: $tab) {
                 Text(state.t("tab.backup")).tag(0)
                 Text(state.t("tab.restore")).tag(1)
+                Text(state.t("tab.configure")).tag(2)
             }
             .pickerStyle(.segmented)
-            .frame(width: 220)
-            .accessibilityLabel(state.t("tab.backup") + " / " + state.t("tab.restore"))
+            .frame(width: 300)
+            .accessibilityLabel(state.t("tab.backup") + " / " + state.t("tab.restore")
+                                + " / " + state.t("tab.configure"))
             Spacer()
             Menu {
                 Picker(state.t("language"), selection: $state.language) {

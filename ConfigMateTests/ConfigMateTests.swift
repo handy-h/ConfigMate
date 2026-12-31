@@ -1047,3 +1047,640 @@ final class ConfigMateTests: XCTestCase {
         XCTAssertEqual(third.language, .zhHans)
     }
 }
+
+final class GhosttyConfigEditorTests: XCTestCase {
+
+    func testKeyValueDocumentPreservesCommentsAndUnknownKeys() throws {
+        let original = """
+        # my ghostty config
+        theme = Catppuccin Mocha
+        unknown-key = keep-me
+
+        font-size = 13 # main font
+        """
+        let document = KeyValueDocument(text: original + "\n")
+        XCTAssertEqual(try document.value(forKey: "theme"), "Catppuccin Mocha")
+        XCTAssertNil(try document.value(forKey: "cursor-style"))
+
+        let updated = try document.applying(changes: [
+            "font-size": "14.5",
+            "cursor-style": "bar",
+            "theme": nil,
+        ])
+        XCTAssertEqual(updated.text, """
+        # my ghostty config
+        unknown-key = keep-me
+
+        font-size = 14.5 # main font
+        cursor-style = bar
+
+        """)
+    }
+
+    func testKeyValueDocumentRejectsDuplicateKeys() {
+        let document = KeyValueDocument(text: "font-size = 13\nfont-size = 14\n")
+        XCTAssertThrowsError(try document.value(forKey: "font-size"))
+        XCTAssertThrowsError(try document.applying(changes: ["font-size": "15"]))
+    }
+
+    func testEditEngineSaveBackupRollbackAndConflict() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ConfigMateGhosttyTest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appendingPathComponent("home")
+        let store = root.appendingPathComponent("store")
+        let configURL = home.appendingPathComponent(".config/ghostty/config.ghostty")
+        try FileManager.default.createDirectory(
+            at: configURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try "font-size = 13\n".write(to: configURL, atomically: true, encoding: .utf8)
+
+        let engine = ConfigEditEngine(home: home, storeDirectory: store)
+        let loaded = try engine.load(url: configURL)
+        XCTAssertTrue(loaded.exists)
+        let backup = try engine.save(
+            loaded: loaded, newText: "font-size = 15\n", toolID: "ghostty")
+        XCTAssertNotNil(backup)
+        XCTAssertEqual(
+            try String(contentsOf: configURL, encoding: .utf8), "font-size = 15\n")
+        XCTAssertEqual(
+            try String(contentsOf: XCTUnwrap(backup), encoding: .utf8),
+            "font-size = 13\n")
+
+        // External change after load must block the next save.
+        let stale = try engine.load(url: configURL)
+        try "font-size = 16\n".write(to: configURL, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try engine.save(
+            loaded: stale, newText: "font-size = 17\n", toolID: "ghostty"))
+
+        // Rollback restores the PreEdit backup (the pre-save 13), and the
+        // externally written 16 is itself backed up first.
+        let current = try engine.load(url: configURL)
+        try engine.rollback(
+            backupURL: XCTUnwrap(engine.latestBackup(toolID: "ghostty", for: configURL)),
+            loaded: current, toolID: "ghostty")
+        XCTAssertEqual(
+            try String(contentsOf: configURL, encoding: .utf8), "font-size = 13\n")
+        XCTAssertEqual(
+            try String(
+                contentsOf: XCTUnwrap(engine.latestBackup(toolID: "ghostty", for: configURL)),
+                encoding: .utf8),
+            "font-size = 16\n")
+    }
+
+    func testEditEngineCreatesMissingFileAndRejectsOutsideHome() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ConfigMateGhosttyTest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appendingPathComponent("home")
+        let engine = ConfigEditEngine(
+            home: home, storeDirectory: root.appendingPathComponent("store"))
+        let configURL = GhosttyConfig.defaultCreateURL(home: home)
+        let loaded = try engine.load(url: configURL)
+        XCTAssertFalse(loaded.exists)
+        let backup = try engine.save(
+            loaded: loaded, newText: "theme = Dracula\n", toolID: "ghostty")
+        XCTAssertNil(backup)
+        XCTAssertEqual(
+            try String(contentsOf: configURL, encoding: .utf8), "theme = Dracula\n")
+
+        XCTAssertThrowsError(try engine.load(
+            url: root.appendingPathComponent("outside/config.ghostty")))
+    }
+}
+
+final class HelixConfigEditorTests: XCTestCase {
+
+    func testTomlDocumentPreservesCommentsAndUnknownKeys() throws {
+        let original = """
+        # helix config
+        theme = "dracula"
+        unknown-top = 1
+
+        [editor]
+        line-number = "relative"
+        bufferline = "multiple"
+
+        [keys.normal]
+        space = "file_picker"
+        """
+        let (values, readOnly) = ConfigTool.helix.readValues(text: original + "\n")
+        XCTAssertTrue(readOnly.isEmpty)
+        XCTAssertEqual(values["theme"] ?? nil, "dracula")
+        XCTAssertEqual(values["editor.line-number"] ?? nil, "relative")
+        XCTAssertNil(values["editor.mouse"] ?? nil)
+
+        let updated = try ConfigTool.helix.applying(changes: [
+            "editor.line-number": "absolute",
+            "editor.mouse": "false",
+            "theme": nil,
+        ], to: original + "\n")
+        XCTAssertEqual(updated, """
+        # helix config
+        unknown-top = 1
+
+        [editor]
+        line-number = "absolute"
+        bufferline = "multiple"
+        mouse = false
+
+        [keys.normal]
+        space = "file_picker"
+
+        """)
+    }
+
+    func testTomlDocumentCreatesMissingSections() throws {
+        let updated = try ConfigTool.helix.applying(changes: [
+            "theme": "onedark",
+            "editor.cursorline": "true",
+            "editor.lsp.display-messages": "true",
+            "editor.rulers": "[80, 120]",
+        ], to: "")
+        XCTAssertEqual(updated, """
+        theme = "onedark"
+
+        [editor]
+        cursorline = true
+        rulers = [80, 120]
+
+        [editor.lsp]
+        display-messages = true
+
+        """)
+        let (values, _) = ConfigTool.helix.readValues(text: updated)
+        XCTAssertEqual(values["editor.rulers"] ?? nil, "[80, 120]")
+        XCTAssertEqual(values["editor.lsp.display-messages"] ?? nil, "true")
+    }
+
+    func testTomlDocumentMarksTableAndDottedKeysReadOnly() {
+        let table = """
+        [editor]
+        auto-save = { focus-lost = true }
+        """
+        let (_, tableReadOnly) = ConfigTool.helix.readValues(text: table)
+        XCTAssertEqual(tableReadOnly["editor.auto-save"], "config.unsupportedValue")
+
+        let dotted = "editor.line-number = \"relative\"\n"
+        let (_, dottedReadOnly) = ConfigTool.helix.readValues(text: dotted)
+        XCTAssertEqual(
+            dottedReadOnly["editor.line-number"], "config.unsupportedValue")
+
+        let duplicate = """
+        [editor]
+        mouse = true
+        mouse = false
+        """
+        let (_, duplicateReadOnly) = ConfigTool.helix.readValues(text: duplicate)
+        XCTAssertEqual(duplicateReadOnly["editor.mouse"], "config.duplicateKey")
+    }
+}
+
+final class GhosttyFontListTests: XCTestCase {
+
+    func testFontFamilyFallbackChainRoundTrip() throws {
+        let original = """
+        theme = Catppuccin Mocha
+        font-family = JetBrains Mono
+        font-family = PingFang SC
+        font-size = 18
+        """
+        let (values, readOnly) = ConfigTool.ghostty.readValues(text: original + "\n")
+        XCTAssertTrue(readOnly.isEmpty)
+        XCTAssertEqual(
+            values["font-family"] ?? nil, "JetBrains Mono\nPingFang SC")
+
+        let updated = try ConfigTool.ghostty.applying(changes: [
+            "font-family": "Maple Mono\nPingFang SC\nSymbols Nerd Font",
+        ], to: original + "\n")
+        XCTAssertEqual(updated, """
+        theme = Catppuccin Mocha
+        font-family = Maple Mono
+        font-family = PingFang SC
+        font-family = Symbols Nerd Font
+        font-size = 18
+
+        """)
+
+        let cleared = try ConfigTool.ghostty.applying(
+            changes: ["font-family": nil], to: original + "\n")
+        XCTAssertEqual(cleared, "theme = Catppuccin Mocha\nfont-size = 18\n")
+    }
+
+    func testThemeOptionsFallbackWhenNothingInstalled() {
+        let emptyHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ConfigMateNoThemes-\(UUID().uuidString)")
+        // Helix runtime themes may exist on the test machine; the fallback
+        // contract is only that options are never empty.
+        XCTAssertFalse(ConfigTool.helix.themeOptions(home: emptyHome).isEmpty)
+        XCTAssertFalse(ConfigTool.ghostty.themeOptions(home: emptyHome).isEmpty)
+    }
+}
+
+final class NpmGoConfigEditorTests: XCTestCase {
+
+    func testNpmPreservesCredentialLines() throws {
+        let original = """
+        registry=https://registry.npmmirror.com/
+        //registry.npmjs.org/:_authToken=npm_secretvalue
+        # comment
+        """
+        let (values, readOnly) = ConfigTool.npm.readValues(text: original + "\n")
+        XCTAssertTrue(readOnly.isEmpty)
+        XCTAssertEqual(
+            values["registry"] ?? nil, "https://registry.npmmirror.com/")
+
+        let updated = try ConfigTool.npm.applying(changes: [
+            "registry": "https://registry.npmjs.org/",
+            "save-exact": "true",
+        ], to: original + "\n")
+        XCTAssertEqual(updated, """
+        registry=https://registry.npmjs.org/
+        //registry.npmjs.org/:_authToken=npm_secretvalue
+        # comment
+        save-exact=true
+
+        """)
+        // The diff only contains changed lines, never the credential.
+        let diff = KeyValueDocument.diffLines(old: original + "\n", new: updated)
+        XCTAssertFalse(diff.joined().contains("npm_secretvalue"))
+    }
+
+    func testGoEnvRoundTrip() throws {
+        let original = """
+        GO111MODULE=on
+        GOPROXY=https://goproxy.cn,direct
+        GOSUMDB=sum.golang.org
+        """
+        let (values, readOnly) = ConfigTool.go.readValues(text: original + "\n")
+        XCTAssertTrue(readOnly.isEmpty)
+        XCTAssertEqual(values["GOPROXY"] ?? nil, "https://goproxy.cn,direct")
+
+        let updated = try ConfigTool.go.applying(changes: [
+            "GOPROXY": "https://proxy.golang.org,direct",
+            "GOTOOLCHAIN": "local",
+            "GO111MODULE": nil,
+        ], to: original + "\n")
+        XCTAssertEqual(updated, """
+        GOPROXY=https://proxy.golang.org,direct
+        GOSUMDB=sum.golang.org
+        GOTOOLCHAIN=local
+
+        """)
+    }
+}
+
+final class KittyConfigEditorTests: XCTestCase {
+
+    func testSpaceSeparatedRoundTrip() throws {
+        let original = """
+        # kitty config
+        font_family JetBrains Mono
+        font_size 13.0 # bigger
+        include themes/mocha.conf
+        map ctrl+shift+t new_tab
+        enable_audio_bell yes
+        """
+        let (values, readOnly) = ConfigTool.kitty.readValues(text: original + "\n")
+        XCTAssertTrue(readOnly.isEmpty)
+        XCTAssertEqual(values["font_family"] ?? nil, "JetBrains Mono")
+        XCTAssertEqual(values["font_size"] ?? nil, "13.0")
+        XCTAssertEqual(values["enable_audio_bell"] ?? nil, "yes")
+
+        let updated = try ConfigTool.kitty.applying(changes: [
+            "font_size": "14",
+            "enable_audio_bell": "no",
+            "cursor_shape": "beam",
+            "font_family": nil,
+        ], to: original + "\n")
+        XCTAssertEqual(updated, """
+        # kitty config
+        font_size 14 # bigger
+        include themes/mocha.conf
+        map ctrl+shift+t new_tab
+        enable_audio_bell no
+        cursor_shape beam
+
+        """)
+    }
+
+    func testDuplicateKeyIsReadOnly() {
+        let (values, readOnly) = ConfigTool.kitty.readValues(
+            text: "font_size 12\nfont_size 13\n")
+        XCTAssertNil(values["font_size"] ?? nil)
+        XCTAssertEqual(readOnly["font_size"], "config.duplicateKey")
+    }
+}
+
+final class ShellSnippetTests: XCTestCase {
+
+    func testFishRoundTrip() throws {
+        let created = try ConfigTool.fish.applying(changes: [
+            "EDITOR": "hx",
+            "path": "/opt/local/bin\n$HOME/.local/bin",
+            "alias": "ll=ls -la\ngs=git status",
+        ], to: "")
+        XCTAssertEqual(created, """
+        # Managed by ConfigMate. Edit via ConfigMate's Config tab; other lines are preserved.
+        set -gx EDITOR 'hx'
+        alias ll 'ls -la'
+        alias gs 'git status'
+        fish_add_path '/opt/local/bin'
+        fish_add_path "$HOME/.local/bin"
+
+        """)
+        let (values, readOnly) = ConfigTool.fish.readValues(text: created)
+        XCTAssertTrue(readOnly.isEmpty)
+        XCTAssertEqual(values["EDITOR"] ?? nil, "hx")
+        XCTAssertEqual(values["path"] ?? nil, "/opt/local/bin\n$HOME/.local/bin")
+        XCTAssertEqual(values["alias"] ?? nil, "ll=ls -la\ngs=git status")
+    }
+
+    func testZshRoundTripPreservesUnknownLines() throws {
+        let original = """
+        # Managed by ConfigMate. Edit via ConfigMate's Config tab; other lines are preserved.
+        export EDITOR='vim'
+        export PATH='/opt/local/bin':"$PATH"
+        export PATH='/usr/local/bin':"$PATH"
+        alias ll='ls -la'
+        my_custom_function() { echo hi; }
+        """
+        let (values, _) = ConfigTool.zsh.readValues(text: original + "\n")
+        XCTAssertEqual(values["EDITOR"] ?? nil, "vim")
+        // First listed entry has highest priority.
+        XCTAssertEqual(values["path"] ?? nil, "/usr/local/bin\n/opt/local/bin")
+
+        let updated = try ConfigTool.zsh.applying(changes: [
+            "EDITOR": "hx",
+            "alias": "ll=ls -lah",
+        ], to: original + "\n")
+        XCTAssertTrue(updated.contains("export EDITOR='hx'"))
+        XCTAssertTrue(updated.contains("alias ll='ls -lah'"))
+        XCTAssertTrue(updated.contains("my_custom_function() { echo hi; }"))
+    }
+
+    func testQuotingEscapesSingleQuotes() throws {
+        let created = try ConfigTool.zsh.applying(
+            changes: ["alias": "say=echo 'hi'"], to: "")
+        XCTAssertTrue(created.contains("alias say='echo '\\''hi'\\'''"))
+        let (values, _) = ConfigTool.zsh.readValues(text: created)
+        XCTAssertEqual(values["alias"] ?? nil, "say=echo 'hi'")
+    }
+}
+
+final class ShellImportTests: XCTestCase {
+
+    func testFishScan() {
+        let text = """
+        alias ls="ls -aFGhl"
+        fish_add_path /opt/local/bin /opt/local/sbin
+        fish_add_path "$HOME/.opencode/bin"
+        fish_add_path --path --prepend "$JAVA_HOME/bin" "$NODE_HOME/bin"
+        set -gx EDITOR hx
+        # alias ignored=1
+        function foo; echo bar; end
+        """
+        let found = ShellImport.scan(text: text, shell: .fish, sourceName: "config.fish")
+        XCTAssertEqual(found.map { "\($0.field)=\($0.value)" }, [
+            "alias=ls=ls -aFGhl",
+            "path=/opt/local/bin",
+            "path=/opt/local/sbin",
+            "path=$HOME/.opencode/bin",
+            "path=$JAVA_HOME/bin",
+            "path=$NODE_HOME/bin",
+            "EDITOR=hx",
+        ])
+    }
+
+    func testZshScan() {
+        let text = """
+        export PATH=/Users/handy/.opencode/bin:$PATH
+        export EDITOR='hx'
+        alias ll='ls -la'
+        export SECRET_TOKEN=abc
+        source ~/.something
+        """
+        let found = ShellImport.scan(text: text, shell: .zsh, sourceName: ".zshrc")
+        XCTAssertEqual(found.map { "\($0.field)=\($0.value)" }, [
+            "path=/Users/handy/.opencode/bin",
+            "EDITOR=hx",
+            "alias=ll=ls -la",
+        ])
+    }
+}
+
+final class KeybindEditorTests: XCTestCase {
+
+    func testGhosttyKeybindRoundTrip() throws {
+        let original = """
+        theme = Catppuccin Mocha
+        keybind = cmd+d=new_split:right
+        keybind = cmd+shift+d=new_split:down
+        font-size = 18
+        """
+        let (values, readOnly) = ConfigTool.ghostty.readValues(text: original + "\n")
+        XCTAssertTrue(readOnly.isEmpty)
+        XCTAssertEqual(
+            values["keybind"] ?? nil,
+            "cmd+d=new_split:right\ncmd+shift+d=new_split:down")
+
+        let updated = try ConfigTool.ghostty.applying(changes: [
+            "keybind": "cmd+d=new_split:right\ncmd+t=new_tab",
+        ], to: original + "\n")
+        XCTAssertEqual(updated, """
+        theme = Catppuccin Mocha
+        keybind = cmd+d=new_split:right
+        keybind = cmd+t=new_tab
+        font-size = 18
+
+        """)
+    }
+
+    func testKittyMapRoundTrip() throws {
+        let original = """
+        font_size 13
+        map ctrl+shift+t new_tab
+        map ctrl+shift+w close_tab
+        """
+        let (values, _) = ConfigTool.kitty.readValues(text: original + "\n")
+        XCTAssertEqual(
+            values["map"] ?? nil,
+            "ctrl+shift+t new_tab\nctrl+shift+w close_tab")
+
+        let updated = try ConfigTool.kitty.applying(
+            changes: ["map": "ctrl+shift+t new_tab"], to: original + "\n")
+        XCTAssertEqual(updated, "font_size 13\nmap ctrl+shift+t new_tab\n")
+    }
+}
+
+final class KeybindFormatTests: XCTestCase {
+
+    func testFormatModifiersAndKey() {
+        let cmd: UInt = 1 << 20
+        let shift: UInt = 1 << 17
+        let ctrl: UInt = 1 << 18
+        XCTAssertEqual(
+            KeybindFormat.format(
+                modifierFlagsRawValue: cmd | shift, keyCode: 2,
+                charactersIgnoringModifiers: "D"),
+            "shift+cmd+d")
+        XCTAssertEqual(
+            KeybindFormat.format(
+                modifierFlagsRawValue: ctrl, keyCode: 17,
+                charactersIgnoringModifiers: "t"),
+            "ctrl+t")
+        XCTAssertEqual(
+            KeybindFormat.format(
+                modifierFlagsRawValue: cmd, keyCode: 36,
+                charactersIgnoringModifiers: "\r"),
+            "cmd+enter")
+        XCTAssertEqual(
+            KeybindFormat.format(
+                modifierFlagsRawValue: 0, keyCode: 53,
+                charactersIgnoringModifiers: nil),
+            "escape")
+    }
+}
+
+final class BugfixBatch1Tests: XCTestCase {
+
+    func testShellQuoteEscapesCommandSubstitution() throws {
+        let created = try ConfigTool.zsh.applying(
+            changes: ["path": "$(touch /tmp/pwn)\n$HOME/bin\n${JAVA_HOME}/bin"],
+            to: "")
+        XCTAssertTrue(created.contains("'\\$(touch /tmp/pwn)'") == false)
+        XCTAssertTrue(created.contains("\"\\$(touch /tmp/pwn)\""))
+        XCTAssertTrue(created.contains("\"$HOME/bin\""))
+        XCTAssertTrue(created.contains("\"${JAVA_HOME}/bin\""))
+        let (values, _) = ConfigTool.zsh.readValues(text: created)
+        XCTAssertEqual(
+            values["path"] ?? nil,
+            "$(touch /tmp/pwn)\n$HOME/bin\n${JAVA_HOME}/bin")
+    }
+
+    func testAliasNameInjectionRejected() {
+        XCTAssertThrowsError(try ConfigTool.fish.applying(
+            changes: ["alias": "x;rm -rf ~/y=ls"], to: ""))
+        XCTAssertNoThrow(try ConfigTool.fish.applying(
+            changes: ["alias": "ll=ls -la"], to: ""))
+    }
+
+    func testTomlInlineTableIsReadOnly() throws {
+        let text = "editor = { line-number = \"relative\" }\n"
+        let (_, readOnly) = ConfigTool.helix.readValues(text: text)
+        XCTAssertEqual(readOnly["editor.line-number"], "config.unsupportedValue")
+        XCTAssertThrowsError(try ConfigTool.helix.applying(
+            changes: ["editor.line-number": "absolute"], to: text))
+    }
+
+    func testTomlDottedKeyInSectionIsReadOnly() {
+        let text = "[editor]\nlsp.display-messages = true\n"
+        let (_, readOnly) = ConfigTool.helix.readValues(text: text)
+        XCTAssertEqual(
+            readOnly["editor.lsp.display-messages"], "config.unsupportedValue")
+    }
+
+    func testTomlMultilineArrayIsReadOnly() {
+        let text = "[editor]\nrulers = [\n  80,\n]\n"
+        let (_, readOnly) = ConfigTool.helix.readValues(text: text)
+        XCTAssertEqual(readOnly["editor.rulers"], "config.unsupportedValue")
+    }
+
+    func testInvalidNumberRejected() {
+        XCTAssertThrowsError(try ConfigTool.ghostty.applying(
+            changes: ["font-size": "abc"], to: ""))
+        XCTAssertThrowsError(try ConfigTool.ghostty.applying(
+            changes: ["font-size": "999"], to: ""))
+        XCTAssertThrowsError(try ConfigTool.helix.applying(
+            changes: ["editor.rulers": "[80,,]"], to: ""))
+    }
+
+    func testBackupIsPerFile() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ConfigMateTest-\(UUID().uuidString)")
+        let store = home.appendingPathComponent("store")
+        try FileManager.default.createDirectory(
+            at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let engine = ConfigEditEngine(home: home, storeDirectory: store)
+        let fileA = home.appendingPathComponent("config")
+        let fileB = home.appendingPathComponent("config.ghostty")
+        try "a=1\n".write(to: fileA, atomically: true, encoding: .utf8)
+        try "b=2\n".write(to: fileB, atomically: true, encoding: .utf8)
+        try engine.save(
+            loaded: engine.load(url: fileA), newText: "a=9\n", toolID: "ghostty")
+        XCTAssertNotNil(engine.latestBackup(toolID: "ghostty", for: fileA))
+        XCTAssertNil(engine.latestBackup(toolID: "ghostty", for: fileB))
+        let backup = try XCTUnwrap(
+            engine.latestBackup(toolID: "ghostty", for: fileA))
+        XCTAssertEqual(try String(contentsOf: backup, encoding: .utf8), "a=1\n")
+    }
+}
+
+final class BugfixBatch34Tests: XCTestCase {
+
+    func testImportScanIgnoresCommentsAndBlocks() {
+        let text = """
+        fish_add_path /opt/local/bin # work
+        if test -d /tmp
+            fish_add_path /conditional/bin
+        end
+        set -g EDITOR vim
+        set -gx PAGER less
+        export EDITOR=hx # comment
+        """
+        let fish = ShellImport.scan(text: text, shell: .fish, sourceName: "config.fish")
+        XCTAssertEqual(fish.map { "\($0.field)=\($0.value)" }, [
+            "path=/opt/local/bin", "PAGER=less",
+        ])
+    }
+
+    func testTildePathExpandsViaHome() throws {
+        let created = try ConfigTool.zsh.applying(
+            changes: ["path": "~/bin"], to: "")
+        XCTAssertTrue(created.contains("\"$HOME/bin\""))
+    }
+
+    func testTomlQuotedValueWithComment() throws {
+        let text = "theme = \"ayu_mirage\" # my theme\n"
+        let (values, readOnly) = ConfigTool.helix.readValues(text: text)
+        XCTAssertTrue(readOnly.isEmpty)
+        XCTAssertEqual(values["theme"] ?? nil, "ayu_mirage")
+        let updated = try ConfigTool.helix.applying(
+            changes: ["theme": "nord"], to: text)
+        XCTAssertEqual(updated, "theme = \"nord\" # my theme\n")
+    }
+
+    func testCRLFAndBOM() throws {
+        let text = "\u{FEFF}theme = Catppuccin Mocha\r\nfont-size = 18\r\n"
+        let (values, _) = ConfigTool.ghostty.readValues(text: text)
+        XCTAssertEqual(values["theme"] ?? nil, "Catppuccin Mocha")
+        XCTAssertEqual(values["font-size"] ?? nil, "18")
+    }
+
+    func testDiffRedactsCredentials() {
+        let diff = KeyValueDocument.diffLines(
+            old: "registry=https://user:pass@example.com/\n",
+            new: "registry=https://registry.npmjs.org/\n")
+        XCTAssertFalse(diff.joined().contains("pass"))
+        XCTAssertTrue(diff.joined().contains("***"))
+    }
+
+    func testNpmSemicolonComment() throws {
+        let text = "; comment\nregistry=https://registry.npmjs.org/ ; official\n"
+        let (values, _) = ConfigTool.npm.readValues(text: text)
+        XCTAssertEqual(values["registry"] ?? nil, "https://registry.npmjs.org/")
+    }
+
+    func testKeybindListPreservesComments() throws {
+        let text = """
+        keybind = cmd+d=new_split:right # split
+        keybind = cmd+t=new_tab # tab
+        """
+        let updated = try ConfigTool.ghostty.applying(changes: [
+            "keybind": "cmd+d=new_split:right\ncmd+shift+t=new_tab",
+        ], to: text)
+        XCTAssertTrue(updated.contains("# split"))
+        XCTAssertTrue(updated.contains("# tab"))
+    }
+}
