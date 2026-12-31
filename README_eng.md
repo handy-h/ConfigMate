@@ -4,6 +4,12 @@
 
 A native macOS app (SwiftUI) that automatically scans config files of common tools, backs the ones you pick into a zip archive, and restores them on a new machine or after a reinstall. Bilingual UI (Simplified Chinese / English) following the system language, with a manual switch in Settings. Current version: 1.1.0.
 
+## Download
+
+Get the latest `ConfigMate-<version>.dmg` from [GitHub Releases](https://github.com/handy-h/ConfigMate/releases) (macOS 14+, universal Intel + Apple Silicon) and drag ConfigMate into Applications. The build is ad-hoc signed and not notarized by Apple; if Gatekeeper blocks the first launch, right-click the app and choose Open, or run `xattr -dr com.apple.quarantine /Applications/ConfigMate.app`.
+
+Releases are automated: pushing a `vX.Y.Z` tag matching the project's `MARKETING_VERSION` runs unit tests, builds the universal app, creates the DMG with checksums and publishes a GitHub Release (see `.github/workflows/release.yml`); pushes to main only run CI tests.
+
 ## Features
 
 - **Automatic scan + search**: built-in catalog covering Rime (Squirrel), fish / zsh / bash / Nushell / Atuin / Starship, Ghostty / kitty / Alacritty / WezTerm / tmux / Zellij, Helix / Neovim / Vim / VS Code / Cursor / Zed / Sublime Text, Git / lazygit / gitui, development tool settings (Node / Python / Java / Ruby / PHP / Docker / GitHub CLI / Brewfile — see below), environment files (below), Yazi / btop / bat / mpv / Karabiner / Hammerspoon / AeroSpace, and more. The list shows category, paths, file/folder counts, size and last-modified time; expand an item to see its files. The search field filters by name or path (try `fish`).

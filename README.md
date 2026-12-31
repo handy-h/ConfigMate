@@ -4,6 +4,12 @@
 
 macOS 原生应用（SwiftUI），自动扫描本机各工具的配置文件，勾选后打包备份为 zip，换新机或重装时一键还原。简体中文 / English 双语界面，跟随系统语言，可在设置中手动切换。当前版本 1.1.0。
 
+## 下载安装
+
+到 [GitHub Releases](https://github.com/handy-h/ConfigMate/releases) 下载最新 `ConfigMate-<版本>.dmg`（macOS 14+，Intel + Apple Silicon 通用包），打开后把 ConfigMate 拖进 Applications。本包为 ad-hoc 签名、未经 Apple 公证，首次打开若被 Gatekeeper 拦截，请右键点击应用选择「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/ConfigMate.app`。
+
+发版方式：推送与工程 `MARKETING_VERSION` 一致的 `vX.Y.Z` tag，GitHub Actions 自动跑单元测试、构建通用包、生成 DMG 与校验和并发布 Release（见 `.github/workflows/release.yml`）；推 main 只跑 CI 测试。
+
 ## 功能
 
 - **自动扫描 + 搜索**：内置规则库覆盖 Rime（鼠须管）、fish / zsh / bash / Nushell / Atuin / Starship、Ghostty / kitty / Alacritty / WezTerm / tmux / Zellij、Helix / Neovim / Vim / VS Code / Cursor / Zed / Sublime Text、Git / lazygit / gitui、开发工具设置（Node / Python / Java / Ruby / PHP / Docker / GitHub CLI / Brewfile，见「开发工具配置与脱敏」）、环境变量（见下）、Yazi / btop / bat / mpv / Karabiner / Hammerspoon / AeroSpace 等。列表显示分类、路径、文件数、目录数、大小、最后修改时间，可展开查看每个项目包含的文件；顶部搜索框可按名称或路径过滤（如输入 `fish`）。
