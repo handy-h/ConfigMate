@@ -24,6 +24,21 @@ enum SelfTest {
         }
     }
 
+    /// Fails when the operation succeeds, and only accepts the expected error
+    /// type. In particular, the failure thrown by this helper is outside the
+    /// `do` block so it can never be caught and reported as a successful check.
+    private static func expectConfigMateError(
+        _ label: String, _ operation: () throws -> Void
+    ) throws {
+        do {
+            try operation()
+        } catch is ConfigMateError {
+            print("  ok: \(label)")
+            return
+        }
+        throw ConfigMateError.message("check failed: \(label): operation did not throw")
+    }
+
     private static func runOrThrow() throws {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory
@@ -183,21 +198,37 @@ enum SelfTest {
         }
         try? fileManager.removeItem(at: session.extractedDirectory)
 
-        // 5. Path traversal must be rejected
+        // 5. Path traversal must be rejected. Exercise standard and Rime
+        // entries separately: their originalRelativePath fields intentionally
+        // have different restore semantics.
         print("path safety:")
-        var evil = result.manifest
-        evil.items[0].files[0].originalRelativePath = "../evil.txt"
-        do {
-            try engine.validate(manifest: evil)
-            throw ConfigMateError.message("traversal manifest was accepted")
-        } catch is ConfigMateError {
-            print("  ok: ../ traversal in manifest rejected")
+        guard let standardIndex = result.manifest.items.firstIndex(where: {
+            $0.kind != .rime && !$0.files.isEmpty
+        }) else {
+            throw ConfigMateError.message("self-test has no standard file item")
         }
-        do {
+        var evilStandard = result.manifest
+        evilStandard.items[standardIndex].files[0].originalRelativePath = "../evil.txt"
+        try expectConfigMateError("../ traversal in a standard manifest item rejected") {
+            try engine.validate(manifest: evilStandard)
+        }
+
+        guard let rimeIndex = result.manifest.items.firstIndex(where: {
+            $0.kind == .rime && !$0.files.isEmpty
+        }) else {
+            throw ConfigMateError.message("self-test has no Rime file item")
+        }
+        var evilRime = result.manifest
+        evilRime.items[rimeIndex].files[0].archiveRelativePath = "../evil.txt"
+        try expectConfigMateError("../ traversal in a Rime archive path rejected") {
+            try engine.validate(manifest: evilRime)
+        }
+
+        try expectConfigMateError("../ traversal zip entry rejected") {
             try PathSafety.validateZipEntry("../../evil.txt")
-            throw ConfigMateError.message("traversal zip entry was accepted")
-        } catch is ConfigMateError {
-            print("  ok: ../ traversal zip entry rejected")
+        }
+        try expectConfigMateError("absolute root zip entry rejected") {
+            try PathSafety.validateZipEntry("/")
         }
         try check(PathSafety.isSensitive(path: "/Users/x/.ssh/id_ed25519"), "ssh key is sensitive")
         try check(PathSafety.isSensitive(path: "/Users/x/.config/opencode/service.json"),

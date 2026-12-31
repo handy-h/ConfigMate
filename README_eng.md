@@ -2,13 +2,13 @@
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
 
-A native macOS app (SwiftUI) that automatically scans config files of common tools, backs the ones you pick into a zip archive, and restores them on a new machine or after a reinstall. Bilingual UI (Simplified Chinese / English) following the system language, with a manual switch in Settings. Current version: 1.1.0.
+A native macOS app (SwiftUI) that automatically scans config files of common tools and backs the ones you pick into a zip archive. On a new machine or after a reinstall, choose an archive, review its items, and confirm the restore. Bilingual UI (Simplified Chinese / English) following the system language, with a manual switch in Settings. Current version: 1.2.0.
 
 ## Download
 
-Get the latest `ConfigMate-<version>.dmg` from [GitHub Releases](https://github.com/handy-h/ConfigMate/releases) (macOS 14+, universal Intel + Apple Silicon) and drag ConfigMate into Applications. The build is ad-hoc signed and not notarized by Apple; if Gatekeeper blocks the first launch, right-click the app and choose Open, or run `xattr -dr com.apple.quarantine /Applications/ConfigMate.app`.
+Get the latest `ConfigMate-<version>.dmg` from [GitHub Releases](https://github.com/handy-h/ConfigMate/releases) (macOS 14+, universal Intel + Apple Silicon) and drag ConfigMate into Applications. Public builds are signed with **Developer ID Application**, use **Hardened Runtime**, and both the app and DMG are notarized with Apple `notarytool` and stapled. The release gate also checks the final `Info.plist` version, both architectures, signatures, Gatekeeper assessment, and the app inside the DMG.
 
-Releases are automated: pushing a `vX.Y.Z` tag matching the project's `MARKETING_VERSION` runs unit tests, builds the universal app, creates the DMG with checksums and publishes a GitHub Release (see `.github/workflows/release.yml`); pushes to main only run CI tests.
+Releases are automated: pushing a `vX.Y.Z` tag matching the project's `MARKETING_VERSION` runs Debug unit tests and the full self-test, builds the universal Release app, signs and notarizes it, creates the DMG with checksums, and publishes a GitHub Release (see `.github/workflows/release.yml`). Missing signing or notarization secrets fail the workflow explicitly; there is no ad-hoc or unnotarized fallback. Pushes to main only run CI tests.
 
 ## Features
 
@@ -16,9 +16,9 @@ Releases are automated: pushing a `vX.Y.Z` tag matching the project's `MARKETING
 - **Whole-folder backups**: directory-based tools (e.g. `~/.config/fish`) are archived as a whole folder, empty subdirectories (`completions/`, `functions/`, …) included and recreated on restore. A few editors are selective on purpose: VS Code / Cursor take only `settings.json` + `keybindings.json` + `snippets` (avoiding huge caches like `workspaceStorage`), Sublime Text only `Packages/User`.
 - **Custom items**: add any file/folder inside your home directory as a backup item; saved persistently. Paths containing sensitive files are refused.
 - **Zip backups**: named `ConfigMate-yyyyMMdd-HHmmss.zip`, containing `manifest.json` (time, source machine, original paths, directory list and SHA256 per item) and `environment-report.txt` (below).
-- **Restore**: pick a zip, review and select items from the manifest; directory structure is rebuilt before files are written; existing configs are first saved to `~/Library/Application Support/ConfigMate/PreRestore/<timestamp>/`. All manifest/zip paths are validated against directory traversal. Backups made by v1.0 still restore.
+- **Merge-style restore**: pick a zip, review and select items from the manifest; directory structure is rebuilt before files are written; existing configs are first saved to an operation-specific directory under `~/Library/Application Support/ConfigMate/PreRestore/`. Manifest/zip paths and symlinks are validated. Backups made by v1.0 still restore. Restore **merges rather than mirrors**: it writes only files/directories listed in the archive and does not delete newer files that are absent from that archive. Such files can remain active and need your review.
 - **Change hints**: remembers each item's SHA256 from the last successful backup (directory structure included) and marks items as changed / unchanged / never backed up.
-- **Secret protection**: SSH, GPG, cloud credentials and token/secret/credential files never enter the scan list; caches, logs, `*.bak*` files and `.git` are excluded automatically.
+- **Secret protection**: SSH, GPG, cloud credentials, private keys, and pure-credential files are excluded. Explicitly supported files such as `.npmrc` and Docker `config.json` follow the separate redaction rules below and enter only in redacted form; these are deliberately different behaviors. Caches, logs, `*.bak*` files and `.git` are excluded automatically.
 
 ## Development tool settings & redaction
 
@@ -31,23 +31,25 @@ Several of these carry credentials. The rule is **redacted backup** — neither 
 - Change detection hashes the redacted content, so rotating a token alone does not report a change.
 - Deliberately not collected (pure-credential configs with nothing worth keeping after redaction): `.kube/config`, `.aws/`, `.config/gcloud/`, `.azure/`, GitHub CLI `hosts.yml` (OAuth token), Composer `auth.json`, Cargo `credentials.toml`, SSH/GPG — sign in again on the new machine instead.
 
+Redaction is a rule-based risk reduction, not an absolute guarantee for every format or every secret. Archives still contain personal configuration: treat them as sensitive data, inspect them before sharing or uploading, and use controlled, encrypted storage.
+
 ## Environment variables
 
 Handled in three layers, none needing admin rights:
 
 1. **Shell variables** defined in `~/.zshrc`, `~/.config/fish/conf.d/*.fish`, `fish_variables`, etc. are backed up and restored with the zsh / fish / bash items — that is where they take effect anyway.
 2. **Per-tool environment files**: the Environment category lists the Go env file (`~/Library/Application Support/go/env` only, never the sibling `telemetry/`), direnv, mise, Cargo config (`~/.cargo/config.toml`; `credentials.toml` is blocked by the secret rules), rustup `settings.toml`, and asdf `.tool-versions` / `.asdfrc`. Shown only when present; selectable like any other item.
-3. **System-level snapshot (reference only)**: every backup zip contains `environment-report.txt` at its root, recording `/etc/paths`, `/etc/paths.d/*`, `/etc/manpaths(.d)`, common `launchctl getenv` variables (PATH, JAVA_HOME, GOPATH, GOROOT, ANDROID_HOME, LANG, …), and a go/node/npm/python3/java/gradle/fish/git/brew version list (best-effort probe, missing tools marked) so the same tools can be installed on the new machine. It is **not restored automatically** — writing `/etc` or launchctl variables needs admin rights; use it as a checklist on the new machine. The restore tab notes when a backup contains the report.
+3. **System-level snapshot (reference only)**: every backup zip contains `environment-report.txt` at its root, recording `/etc/paths`, `/etc/paths.d/*`, `/etc/manpaths(.d)`, allowlisted `launchctl getenv` variables (PATH, JAVA_HOME, GOPATH, GOROOT, ANDROID_HOME, LANG, …), and a go/node/npm/python3/java/gradle/fish/git/brew version list. Only size-bounded regular files are read; symlinks, directories, FIFOs, and oversized files are skipped. Version probes execute only from fixed trusted system/Homebrew/MacPorts locations—not user PATH or `~/Builds`—forward a minimal environment allowlist, accept only exit status 0, and have per-process timeouts plus a total budget. A missing entry therefore does not prove the tool is absent; failures and timeouts are marked as such. Machine name, HOME, USER, and recognizable home-directory paths are redacted, but the remaining system paths and version text are not the output of a general-purpose secret scanner. The report is **not restored automatically**; use it as a manual checklist on the new machine.
 
 ## About Rime
 
 Rime is backed up through its **official sync output only**: the app parses `sync_dir` and `installation_id` from `~/Library/Rime/installation.yaml` and archives the sync snapshot `sync_dir/<installation_id>/` (including `*.custom.yaml` and `*.userdb.txt` lexicon exports) instead of the whole `~/Library/Rime`. If the snapshot is older than your local custom files, you are warned to run Rime sync first.
 
-On restore, `*.custom.yaml` / `user.yaml` / `custom_phrase.txt` go back to `~/Library/Rime` and `*.userdb.txt` goes back to the sync snapshot; then choose Redeploy in the Squirrel menu and run sync once to import the lexicon. Schema/dict copies in the snapshot are not written back, so a newer Rime installation is never overwritten.
+On restore, `*.custom.yaml` / `user.yaml` / `custom_phrase.txt` go back to `~/Library/Rime` and `*.userdb.txt` goes back to the sync snapshot; then choose Redeploy in the Squirrel menu and run sync once to import the lexicon. Schema/dict copies in the snapshot are not written back, avoiding overwrites of a newer Rime installation.
 
 ## Architecture
 
-No third-party dependencies: archiving shells out to the system `/usr/bin/zip` and `/usr/bin/unzip`; hashing uses CryptoKit SHA256. Non-sandboxed (it must read configs across the home directory), build it yourself.
+No third-party dependencies: archiving shells out to the system `/usr/bin/zip` and `/usr/bin/unzip`; hashing uses CryptoKit SHA256. The app is non-sandboxed because it must read configs across the home directory; see Build for local versus public signing requirements.
 
 | Module | Responsibility |
 |---|---|
@@ -64,28 +66,35 @@ No third-party dependencies: archiving shells out to the system `/usr/bin/zip` a
 | `L10n` | zh/en string table; follows the system or a manual preference, effective immediately |
 | `AppState` | UI state and action orchestration: scan, selection, backup, restore, custom items |
 | `ContentView` | SwiftUI UI: backup/restore tabs, search filtering, language menu, settings |
-| `SelfTest` | Hidden checks: `--self-test` fake-home full cycle; `--scan-only` read-only scan of the real home |
+| `SelfTest` | Debug-only hidden checks: `--self-test` fake-home full cycle; `--scan-only` read-only scan of the real home |
 
-Data flow (backup): `Scanner` → user selection → `BackupEngine` staging + directory rebuild → manifest + environment report → zip. Restore is the reverse, plus PreRestore saving and path validation throughout.
+Data flow (backup): `Scanner` → user selection → `BackupEngine` staging + directory rebuild → manifest + environment report → zip. Restore writes with the **merge semantics** above, plus PreRestore saving and path validation.
 
-Security model: non-sandboxed but read-only while scanning, writes zips only where the user chose; restore writes only inside the home directory (except the Rime userdb returning to the sync folder), with traversal validation on both manifest and zip entries; SSH/GPG/token files are excluded at both the catalog and `PathSafety` layers (except known redactable dev-tool configs, which enter the archive only redacted); custom items get the same redaction/blocking; never writes `/etc` or launchctl, never needs admin rights.
+Security model: the non-sandboxed app scans read-only. It writes zips where the user chooses, creates backup staging / restore extraction directories in the system temporary directory, and stores state plus PreRestore copies under `~/Library/Application Support/ConfigMate/`. Temporary files are cleaned up on completion and failure. Restore targets configuration inside the home directory, except that Rime userdb exports return to the validated Rime sync folder. Manifest/zip paths, real parent paths, and symlinks are validated. Pure-credential files are excluded; known redactable configs enter only after redaction. The app never writes `/etc` or launchctl and needs no admin rights. It is limited to a single instance and single window to prevent shared-state operations from crossing windows. These measures reduce risk; they are not an absolute security guarantee against malicious archives, unknown credential formats, or every local threat.
 
 ## Build
 
-Requires Xcode (macOS 14+ deployment target, universal Intel + Apple Silicon, non-sandboxed, build it yourself):
+Requires Xcode (macOS 14+ deployment target, Swift 6 language mode, non-sandboxed). This Release command explicitly builds an arm64 + x86_64 universal binary. The test target depends on the host app and `@testable import`, so tests are supported **only in the Debug configuration**:
 
 ```sh
 open ConfigMate.xcodeproj   # run from Xcode
-# or from the command line:
-xcodebuild -project ConfigMate.xcodeproj -scheme ConfigMate -configuration Release build
-xcodebuild -project ConfigMate.xcodeproj -scheme ConfigMate test
+# Universal Release:
+xcodebuild -project ConfigMate.xcodeproj -scheme ConfigMate \
+  -configuration Release -derivedDataPath build \
+  ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO build
+# Debug unit tests:
+xcodebuild -project ConfigMate.xcodeproj -scheme ConfigMate \
+  -configuration Debug -destination 'platform=macOS' \
+  -derivedDataPath build test
 ```
 
-Hidden self-check modes (full scan → backup → change detection → restore cycle against a temporary fake home, including empty-directory preservation and the environment report; never touches real configs):
+A manual local build still defaults to ad-hoc signing; it is not a notarized public distribution. Maintainers must configure `DEVELOPER_ID_CERTIFICATE_BASE64`, `DEVELOPER_ID_CERTIFICATE_PASSWORD`, `NOTARYTOOL_APPLE_ID`, `NOTARYTOOL_PASSWORD`, and `APPLE_TEAM_ID` for public releases. The workflow performs Developer ID signing, Hardened Runtime, notarytool, and staple checks, and fails explicitly when any credential is missing.
+
+Hidden self-check modes are available only in **Debug** builds (full scan → backup → change detection → restore against a temporary fake home, including empty-directory preservation and the environment report; real configs are not touched). Release builds do not include these CLI modes:
 
 ```sh
-ConfigMate.app/Contents/MacOS/ConfigMate --self-test   # full cycle
-ConfigMate.app/Contents/MacOS/ConfigMate --scan-only   # read-only scan of the real home
+build/Build/Products/Debug/ConfigMate.app/Contents/MacOS/ConfigMate --self-test   # full cycle
+build/Build/Products/Debug/ConfigMate.app/Contents/MacOS/ConfigMate --scan-only   # read-only scan of the real home
 ```
 
 ## License

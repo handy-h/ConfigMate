@@ -3,7 +3,8 @@
 - 审查日期：2026-12-31
 - 审查对象：v1.1.0，提交 `106f326`（全部代码，约 3000 行 Swift + 工程文件 + README）
 - 审查方式：三路并行只读审查（备份/还原与安全核心、扫描/规则库/环境、界面/应用层/工程/测试），致命项已复核源码
-- 状态：全部待修复（本文档只记录问题，未做任何代码修改）
+- 状态：二次审查新增 N1–N23 已合并；全部问题进入统一修复，完成后逐项更新验证结果
+- 二次审查：当前 `2b097dd`；新增 CI/Release 工作流纳入范围，窗口竞态采用单实例 + 单窗口方案
 
 ## 致命
 
@@ -339,3 +340,157 @@
 - 哈希口径：脱敏文件扫描哈希、manifest、变更检测三处一致按脱敏后内容算，token 轮换不误报——前提是脱敏没漏（F1/H10）。
 - 环境报告 launchctl 只取白名单变量名，无凭据泄漏面。
 - 文案键无缺失；备份/扫描重复点击被 `isBusy` 挡住；扫描/备份/还原在 `Task.detached` 不堵主线程。
+
+---
+
+# 二次审查新增问题
+
+## 高
+
+### N1. 合法 JSON 提前返回，绕过通用脱敏
+
+- 位置：`Redaction.swift:33-35,166-199`。
+- 合法 JSON 经结构化处理后直接 return，不再执行 URL、Authorization 等通用规则；VS Code `http.proxy` 的 `user:password@` 可明文入包，即使同文件另有 token 被脱敏也一样。
+- 修复：结构化处理后仍执行通用规则，或将通用规则纳入 JSON 字符串递归；添加代理凭据测试。
+
+### N2. Yarn `npmAuthIdent` 不脱敏
+
+- 位置：`Catalog.swift:96-100`、`Redaction.swift:50-54,105-117`。
+- `.yarnrc.yml` 的 registry 用户名/密码字段 `npmAuthIdent` 不在任何敏感键规则中。
+- 修复：覆盖 `authident` 及 quoted/unquoted 形态，添加 Yarn 测试。
+
+### N3. `$`、`%`、`{{` 开头的真实密码被当成引用
+
+- 位置：`Redaction.swift:139-144,175-179`。
+- JSON 无 shell 展开语义，`{"password":"$3cret"}` 仍会原样保留。
+- 修复：按格式识别完整引用，JSON 字面值 fail closed。
+
+### N4. UTF-8 BOM 使首行 token 绕过
+
+- 位置：`Redaction.swift:25-45,117-125`。
+- BOM 保留为 U+FEFF，导致首行未加引号的 `.npmrc` token 不匹配行首规则。
+- 修复：解码后处理 BOM，添加首行凭据测试。
+
+### N5. Info-ZIP 环境变量可注入选项或外部命令
+
+- 位置：`ProcessRunner.swift:8-18`。
+- 子进程继承 `ZIPOPT`/`ZIP`/`UNZIPOPT`/`UNZIP`/`ZIPINFOOPT`/`ZIPINFO`；可改变备份/解包行为，Info-ZIP `-T/-TT` 还可指定测试命令。前提是本地启动环境被污染，不是恶意 zip 直接利用。
+- 修复：为所有外部进程设置最小环境并增加污染环境测试。
+
+## 中
+
+### N6. 白名单先于敏感父目录判断
+
+- `PathSafety.swift:26-40`：`~/.ssh/.npmrc`、`~/.aws/.npmrc`、`~/.ssh/.docker/config.json` 可绕过敏感目录拒绝。敏感祖先判断应优先，白名单限精确路径。
+
+### N7. 路径首尾空白被裁剪，可能覆盖错误文件
+
+- `PathSafety.swift:76-104`、`BackupEngine.swift:48-64`、`RestoreEngine.swift:97-139`：合法的 `settings ` 被静默写成 `settings`。路径校验不得有损修改文件名。
+
+### N8. manifest 文件项可为目录并递归还原
+
+- `RestoreEngine.swift:96-104,123-140`：`fileExists` 接受目录，`copyItem` 会复制 manifest 未列出的整棵树。必须验证普通文件并精确对账解压内容。
+
+### N9. manifest size 求和溢出崩溃
+
+- `Models.swift:70-75,91`、`ContentView.swift:294`：两个极大 Int64 即可在 UI reduce 中 trap。需校验非负、实际上限、真实大小及安全求和。
+
+### N10. 最终 zip 权限未限制
+
+- `BackupEngine.swift:87-100`：本机 umask 022 最小实测生成 0644；共享目录下可被其他本地用户读取。临时包和最终包显式 0600。
+
+### N11. 版本探测转发完整环境
+
+- `EnvironmentReport.swift:141-143,156-168,193-198`：`NODE_OPTIONS`、Java agent 选项及凭据变量全部传给外部工具。改为环境白名单。
+
+### N12. 带引号的动态引用被误脱敏
+
+- `Redaction.swift:105-113`：`export GITHUB_TOKEN="$GITHUB_TOKEN"` 被 inline 正则直接替换，还原后破坏动态取密。所有路径统一按语法判断引用。
+
+### N13. JSON 脱敏折叠重复键
+
+- `Redaction.swift:167-199`：任一秘密触发整体重建后，非敏感重复键只保留一个。优先文本范围替换；无法保留语义时明确拒绝。
+
+### N14. Rime installation.yaml 不支持 CRLF
+
+- `RimeSupport.swift:17-39`：字段残留 `\r`，带引号值无法去引号，最终定位错误快照。统一处理 CRLF/BOM。
+
+### N15. 忽略 XDG_CONFIG_HOME / ZDOTDIR
+
+- `Catalog.swift:31-67`、`Scanner.swift:40-44`：自定义配置根目录下 fish/zsh 等整项漏备。支持受信任根目录并处理家目录边界。
+
+### N16. SelfTest 路径安全断言假阳性
+
+- `SelfTest.swift:186-201`：主动抛出的失败被自己的 catch 捕获并打印 ok；首个 Rime 项还未走其声称测试的标准路径校验。封装正确 expect-throws 并分开测试 Rime/standard。
+
+### N17. 完整自检与 Release 产物不在发布门禁
+
+- `.github/workflows/ci.yml`、`release.yml`：只跑 Debug XCTest，不运行 self-test 或最终 app 冒烟。纳入 CI，最终 Release 做冒烟与签名/公证检查。
+
+### N18. 新 zip 检查失败后旧会话仍可执行
+
+- `AppState.swift:112-138`：A 成功后选择损坏 B，失败仍保留 A 的可执行会话。选择开始即失效并清理旧会话，失败不可继续还原。
+
+## 低 / 工程
+
+### N19. 版本探测不检查退出状态
+
+- `EnvironmentReport.swift:165-214`：错误文本可当版本并阻止后续候选。仅接受正常退出 0。
+
+### N20. tag 检查未验证最终 Release 版本
+
+- `release.yml:22-31`：`grep -m1` 只读首个配置。构建后读取最终 Info.plist 比对 tag。
+
+### N21. 已存在 Release 只替换资产
+
+- `release.yml:74-103`：说明不更新、草稿不发布，API 查询失败也混入不存在分支。显式处理各状态。
+
+### N22. 新发布产物未忽略
+
+- `.gitignore`：补 `*.dmg`、`checksums.txt`、`release-notes.md` 等。
+
+### N23. 目录-only 还原显示 0 文件
+
+- `AppState.swift:153-169`：结果忽略 restoredDirectoryCount。展示目录数并区分合法目录-only 与真正无操作。
+
+## 待实机验证的窗口竞态及决策
+
+### W1. 多窗口可能确认 A 却还原 B
+
+- 位置：`ConfigMateApp.swift`、`ContentView.swift:38-40`、`AppState.swift:127-150`。
+- 多窗口共享 AppState，但 confirmationDialog 属各窗口，执行读取可变化的全局 restoreSession。
+- 决策：采用**单实例 + 单窗口**，禁止第二进程及 WindowGroup 多窗口；同时让确认/执行绑定会话标识，形成双层防护。
+
+## 二次审查对原条目的校准
+
+1. **H4 提升为致命**：快照链接可与 F2 一样泄漏 SSH 私钥；installation_id 还必须拒绝 `.`/`..`，相对 sync_dir 的 `..` 也需边界校验。
+2. **P2 提升为高严重度发布阻断**：现已公开 DMG 下载，不能再用“自构建取舍”解释；公开分发采用 Developer ID、Hardened Runtime、公证及 staple，不再指导递归删除 quarantine。
+3. **P3/D4 部分已解决**：release workflow 已显式双架构并 lipo 检查；工程和手工构建命令仍需补齐。
+4. **M1 补充**：还原失败分支不重扫，会继续使用旧 ScannedItem/redactedContent；成功与失败均使快照失效。
+5. **H6/M20**：目录-only 是合法成功；当前 UI 只有 skipped 数量，没有文件列表，需展示路径和原因。
+6. **H8**：退出与关窗口分别验证；需同时阻止忙碌退出和忙碌关窗后继续隐写。
+7. **词法校验表述**：`validateZipEntry("/")` 当前会接受；未证明可穿越，但“绝对路径校验完整”表述应修正。
+
+## 二次验证记录
+
+- 二次审查后、修复前运行 23 个 XCTest，全部通过；证明的是现有测试有效执行，不代表上述路径被覆盖。
+- 新增问题修复时必须补相应回归测试，不能用原测试全绿替代验证。
+
+## 三轮复核补充修复与最终验证（2026-12-31）
+
+在一、二次审查对应改动（未提交工作区）基础上，复核并修复了以下遗漏：
+
+- `ConfigMateApp.swift`：单实例锁改用 `fcntl(F_SETLK)`（原 `Darwin.flock` 与 `flock` 类型同名导致编译失败）；测试宿主识别补充 `NSClassFromString("XCTestCase")`；`MainWindowDelegateProxy.originalDelegate` 标注 `nonisolated(unsafe)` 消除 Swift 6 隔离告警。
+- `EnvironmentReport.swift`：修复 P0 运行时崩溃——对未写入字节的空 `Data()` 调用 `reserveCapacity` 后再执行 `output + errorOutput`，在当前 macOS Foundation 触发 `__DataStorage.replaceBytes` 断言（SIGILL，`--self-test` 在 `launchctl getenv` 空输出时必现）；移除 `runVersionTool` 与 `paths.d` 读取处的 `reserveCapacity`。新增 `testEnvironmentReportQueriesLaunchctlWithoutCrashing`。
+- `PathSafety.swift`：`.npmrc` 与 Docker 白名单路径逐一检查所有祖先目录（跳过预期的 `.docker` 本身），修复 `.docker/contexts/meta` 内部嵌套 `.ssh` 等敏感目录绕过。
+- `Redaction.swift`：收紧 `shellReference` 花括号语法（`${VAR:-明文默认值}` 不再视为纯动态引用而泄露默认值）；JSON 字符串按解码后内容执行通用凭据脱敏（覆盖 `https:\/\/user:pass@` 等合法转义）且保持范围替换不折叠重复键。
+- `BackupEngine.swift`：备份重读脱敏返回 `failureReason` 时中止该文件而非忽略失败原样写出。
+- `RestoreEngine.swift`：`inspect` 支持 `shouldCancel` 取消并在失败后清理临时解压目录；目录权限实际设置成功后才累加已还原目录数（仅新建目录按 0755 默认设置，不重复计入已存在目录）。
+- `AppState.swift`：还原文件选择入口透传取消标志；自定义项重叠检查纳入当前 home 的 Catalog 路径与 Rime 快照路径（适配 N15 环境根目录）。
+- `ConfigMateTests.swift`：旧版 V1 归档还原测试补齐模拟 `home` 目录创建（对齐还原根目录必须已存在的校验），新增 Docker 内层敏感目录、`${VAR:-secret}`、JSON 转义代理凭据、备份脱敏失败不落盘等回归用例。
+
+验证结果：
+- Debug `build-for-testing` 与 Release（`arm64 x86_64` 通用包、Hardened Runtime）构建均通过，Release 0 编译警告。
+- 本机 `xcodebuild test` 的 GUI 测试宿主启动失败（LaunchServices 启动的应用未收到 XCTest 注入参数/环境，280 秒后因未建立连接被 SIGTERM 终止，属本机 `testmanagerd` 启动链路问题）。改用 `xctest` CLI 直接加载构建产物的测试包：51 个用例全部通过（0 失败，约 5 秒）。
+- Debug 产物 `--self-test` 运行通过（`SELF-TEST PASS`，退出码 0，修复前在 backup 阶段 SIGILL 崩溃退出码 132）。
+- 未在本机验证：GitHub Actions 的 `xcodebuild test` 与 Developer ID 签名/公证流程（依赖 CI 环境与 Apple 开发者凭据）。

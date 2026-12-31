@@ -1,19 +1,19 @@
 import Foundation
 
-enum ItemKind: String, Codable {
+enum ItemKind: String, Codable, Sendable {
     case standard
     case rime
     case custom
 }
 
-enum ChangeStatus: String {
+enum ChangeStatus: String, Sendable {
     case changed
     case unchanged
     case neverBackedUp
     case unknown
 }
 
-struct ScannedFile: Identifiable, Hashable {
+struct ScannedFile: Identifiable, Hashable, Sendable {
     /// Absolute path of the source file on this machine.
     var sourcePath: String
     /// Path inside the backup archive, relative to `files/<item-id>/`.
@@ -24,15 +24,15 @@ struct ScannedFile: Identifiable, Hashable {
     var modified: Date
     var sha256: String
     /// True when credential values were replaced with a placeholder.
-    /// `sha256` is then the hash of the redacted content, and
-    /// `redactedContent` is what backup writes into the zip.
+    /// `sha256` is then the hash of the redacted content. Backup deliberately
+    /// does not trust `redactedContent`; it reads and redacts the source again.
     var redacted: Bool = false
     var redactedContent: Data? = nil
 
     var id: String { archiveRelativePath }
 }
 
-struct ScannedItem: Identifiable {
+struct ScannedItem: Identifiable, Sendable {
     var id: String
     var name: String
     var categoryKey: String
@@ -43,6 +43,8 @@ struct ScannedItem: Identifiable {
     /// Directories (relative to home) covered by this item, including empty
     /// ones, so a whole-folder backup restores the folder structure too.
     var directories: [String] = []
+    /// Non-fatal problems found while scanning, for display in the UI.
+    var issues: [String] = []
     var itemHash: String
     var changeStatus: ChangeStatus
     /// Set when the tool exists but cannot be backed up (e.g. Rime without sync setup).
@@ -50,7 +52,7 @@ struct ScannedItem: Identifiable {
     /// Rime only: the sync snapshot is older than the local custom files.
     var rimeSnapshotStale: Bool = false
 
-    var totalSize: Int64 { files.reduce(0) { $0 + $1.size } }
+    var totalSize: Int64 { SizeMath.sum(files.map(\.size)) }
     var latestModified: Date? { files.map(\.modified).max() }
     var isEmpty: Bool { files.isEmpty && unavailableReasonKey == nil }
     var isSelectable: Bool {
@@ -58,7 +60,7 @@ struct ScannedItem: Identifiable {
     }
 }
 
-struct CustomItem: Codable, Identifiable, Hashable {
+struct CustomItem: Codable, Identifiable, Hashable, Sendable {
     var id: String
     var name: String
     /// Path relative to the home directory.
@@ -67,14 +69,28 @@ struct CustomItem: Codable, Identifiable, Hashable {
 
 // MARK: - Backup manifest (stored as manifest.json inside the zip)
 
-struct ManifestFile: Codable, Hashable {
+struct ManifestFile: Codable, Hashable, Sendable {
     var archiveRelativePath: String
     var originalRelativePath: String
     var sha256: String
     var size: Int64
+    /// POSIX permission bits (the lower nine bits). Absent in v1 manifests.
+    var posixPermissions: Int? = nil
 }
 
-struct ManifestItem: Codable, Identifiable, Hashable {
+/// Directory metadata added to v2 manifests. `ManifestItem.directories` is
+/// retained so older readers can still recreate the directory structure.
+struct ManifestDirectory: Codable, Hashable, Sendable {
+    var path: String
+    var posixPermissions: Int? = nil
+
+    init(path: String, posixPermissions: Int? = nil) {
+        self.path = path
+        self.posixPermissions = posixPermissions
+    }
+}
+
+struct ManifestItem: Codable, Identifiable, Hashable, Sendable {
     var id: String
     var name: String
     var kind: ItemKind
@@ -87,12 +103,14 @@ struct ManifestItem: Codable, Identifiable, Hashable {
     /// Archive-relative paths of files whose credentials were redacted.
     /// Absent in older manifests; decodes as empty there.
     var redactedFiles: [String] = []
+    /// POSIX metadata for `directories`; absent in older v2 manifests.
+    var directoryRecords: [ManifestDirectory] = []
 
-    var totalSize: Int64 { files.reduce(0) { $0 + $1.size } }
+    var totalSize: Int64 { SizeMath.sum(files.map(\.size)) }
 
     init(id: String, name: String, kind: ItemKind, originalPaths: [String],
          files: [ManifestFile], itemHash: String, directories: [String] = [],
-         redactedFiles: [String] = []) {
+         redactedFiles: [String] = [], directoryRecords: [ManifestDirectory] = []) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -101,11 +119,12 @@ struct ManifestItem: Codable, Identifiable, Hashable {
         self.itemHash = itemHash
         self.directories = directories
         self.redactedFiles = redactedFiles
+        self.directoryRecords = directoryRecords
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, kind, originalPaths, files, itemHash, directories
-        case redactedFiles
+        case redactedFiles, directoryRecords
     }
 
     init(from decoder: Decoder) throws {
@@ -119,6 +138,8 @@ struct ManifestItem: Codable, Identifiable, Hashable {
         directories = try container.decodeIfPresent([String].self, forKey: .directories) ?? []
         redactedFiles = try container.decodeIfPresent(
             [String].self, forKey: .redactedFiles) ?? []
+        directoryRecords = try container.decodeIfPresent(
+            [ManifestDirectory].self, forKey: .directoryRecords) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -131,10 +152,11 @@ struct ManifestItem: Codable, Identifiable, Hashable {
         try container.encode(itemHash, forKey: .itemHash)
         try container.encode(directories, forKey: .directories)
         try container.encode(redactedFiles, forKey: .redactedFiles)
+        try container.encode(directoryRecords, forKey: .directoryRecords)
     }
 }
 
-struct Manifest: Codable {
+struct Manifest: Codable, Sendable {
     var formatVersion: Int
     var createdAt: String
     var machineName: String
@@ -192,12 +214,96 @@ struct Manifest: Codable {
     }
 }
 
-enum ConfigMateError: LocalizedError {
+enum ConfigMateError: LocalizedError, Sendable {
     case message(String)
+    case cancelled
 
     var errorDescription: String? {
         switch self {
         case .message(let text): return text
+        case .cancelled: return "Operation cancelled."
+        }
+    }
+}
+
+/// Saturating addition keeps malformed metadata from trapping UI calculations.
+enum SizeMath: Sendable {
+    static func sum<S: Sequence>(_ values: S) -> Int64 where S.Element == Int64 {
+        values.reduce(Int64(0)) { total, value in
+            guard value >= 0 else { return total }
+            let (next, overflow) = total.addingReportingOverflow(value)
+            return overflow ? Int64.max : next
+        }
+    }
+}
+
+/// Lossless path handling shared by backup and restore. In particular, this
+/// does not trim whitespace: `settings ` and `settings` are different files.
+enum ArchivePath: Sendable {
+    static func validated(_ path: String) throws -> String {
+        guard !path.isEmpty, !path.utf8.contains(0) else {
+            throw ConfigMateError.message("Empty or invalid path in backup manifest.")
+        }
+        guard !path.hasPrefix("/") && !path.hasPrefix("~") else {
+            throw ConfigMateError.message("Absolute path is not allowed: \(path)")
+        }
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !components.isEmpty else {
+            throw ConfigMateError.message("Empty path in backup manifest.")
+        }
+        for component in components {
+            guard !component.isEmpty else {
+                throw ConfigMateError.message("Ambiguous path is not allowed: \(path)")
+            }
+            guard component != "." && component != ".." else {
+                throw ConfigMateError.message("Path traversal is not allowed: \(path)")
+            }
+        }
+        return path
+    }
+
+    static func destination(base: URL, relativePath: String) throws -> URL {
+        let safe = try validated(relativePath)
+        let basePath = base.standardizedFileURL.path
+        let result = base.appendingPathComponent(safe).standardizedFileURL
+        let prefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+        guard result.path != basePath, result.path.hasPrefix(prefix) else {
+            throw ConfigMateError.message("Path escapes its destination: \(relativePath)")
+        }
+        return result
+    }
+
+    /// Key used to detect collisions on case-insensitive, normalization-
+    /// insensitive volumes before staging or writing any files.
+    static func collisionKey(_ path: String) -> String {
+        path.precomposedStringWithCanonicalMapping.folding(
+            options: [.caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    static func validateNoConflicts(files: [String], directories: [String] = [],
+                                    context: String) throws {
+        var seen: [String: String] = [:]
+        var fileKeys: Set<String> = []
+        for (path, isDirectory) in files.map({ ($0, false) }) + directories.map({ ($0, true) }) {
+            _ = try validated(path)
+            let key = collisionKey(path)
+            if let previous = seen[key] {
+                throw ConfigMateError.message(
+                    "Duplicate or case-conflicting \(context) paths: \(previous) and \(path)")
+            }
+            seen[key] = path
+            if !isDirectory { fileKeys.insert(key) }
+        }
+        for key in seen.keys {
+            let components = key.split(separator: "/").map(String.init)
+            guard components.count > 1 else { continue }
+            for count in 1..<components.count {
+                let ancestor = components.prefix(count).joined(separator: "/")
+                if fileKeys.contains(ancestor) {
+                    throw ConfigMateError.message(
+                        "A file is also used as a parent directory in \(context): \(ancestor)")
+                }
+            }
         }
     }
 }

@@ -6,10 +6,17 @@ struct ContentView: View {
     @State private var searchText = ""
     @State private var showRimeStaleConfirm = false
     @State private var showRestoreConfirm = false
+    @State private var restoreConfirmationSessionID: UUID?
+
+    private struct ItemGroup: Identifiable {
+        let id: String
+        let items: [ScannedItem]
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if state.isBusy { operationBar }
             Divider()
             if tab == 0 {
                 backupView
@@ -19,7 +26,7 @@ struct ContentView: View {
         }
         .frame(minWidth: 720, minHeight: 520)
         .onAppear {
-            if !state.hasScanned { state.scan() }
+            if !state.hasScanned && !state.isBusy { state.scan() }
         }
         .alert(state.alertTitle ?? "", isPresented: Binding(
             get: { state.alertTitle != nil },
@@ -36,10 +43,28 @@ struct ContentView: View {
             Text(state.t("rimeStaleMessage"))
         }
         .confirmationDialog(state.t("confirmRestoreTitle"), isPresented: $showRestoreConfirm) {
-            Button(state.t("startRestore")) { state.performRestore() }
-            Button(state.t("cancel"), role: .cancel) {}
+            if let sessionID = restoreConfirmationSessionID {
+                Button(state.t("startRestore"), role: .destructive) {
+                    state.performRestore(sessionID: sessionID)
+                    restoreConfirmationSessionID = nil
+                }
+            }
+            Button(state.t("cancel"), role: .cancel) {
+                restoreConfirmationSessionID = nil
+            }
         } message: {
-            Text(state.t("confirmRestoreMessage"))
+            if let sessionID = restoreConfirmationSessionID {
+                Text(state.restoreConfirmationMessage(sessionID: sessionID))
+            }
+        }
+        .onChange(of: showRestoreConfirm) { _, showing in
+            if !showing { restoreConfirmationSessionID = nil }
+        }
+        .onChange(of: state.restoreSessionID) { _, newID in
+            if showRestoreConfirm, newID != restoreConfirmationSessionID {
+                showRestoreConfirm = false
+                restoreConfirmationSessionID = nil
+            }
         }
     }
 
@@ -51,10 +76,8 @@ struct ContentView: View {
             }
             .pickerStyle(.segmented)
             .frame(width: 220)
+            .accessibilityLabel(state.t("tab.backup") + " / " + state.t("tab.restore"))
             Spacer()
-            if state.isBusy {
-                ProgressView().controlSize(.small)
-            }
             Menu {
                 Picker(state.t("language"), selection: $state.language) {
                     Text(state.t("language.auto")).tag(LanguagePreference.auto)
@@ -66,20 +89,46 @@ struct ContentView: View {
             }
             .menuStyle(.borderlessButton)
             .frame(width: 44)
+            .accessibilityLabel(state.t("language"))
         }
         .padding(12)
+    }
+
+    private var operationBar: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text(state.operationPhaseKey.map { state.t($0) } ?? state.t("operationInProgress"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            Spacer()
+            Button(state.t("cancelOperation")) { state.cancelCurrentOperation() }
+                .disabled(state.isCancelling)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.quaternary.opacity(0.35))
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: Backup tab
 
     private var backupView: some View {
-        VStack(spacing: 0) {
+        let groups = filteredGroups
+        return VStack(spacing: 0) {
             HStack {
                 Button(state.t("rescan")) { state.scan() }
                 Button(state.t("selectAll")) {
-                    state.selectedIDs = Set(state.items.filter(\.isSelectable).map(\.id))
+                    let visible = Set(filteredItems.filter(\.isSelectable).map(\.id))
+                    state.selectedIDs.formUnion(visible)
                 }
-                Button(state.t("selectNone")) { state.selectedIDs = [] }
+                Button(state.t("selectNone")) {
+                    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        state.selectedIDs = []
+                    } else {
+                        state.selectedIDs.subtract(Set(filteredItems.map(\.id)))
+                    }
+                }
                 TextField(state.t("searchPlaceholder"), text: $searchText)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 280)
@@ -94,20 +143,29 @@ struct ContentView: View {
                 Text(state.isBusy ? state.t("scanning") : state.t("noItems"))
                     .foregroundStyle(.secondary)
                 Spacer()
-            } else if filteredItems.isEmpty {
+            } else if groups.isEmpty {
                 Spacer()
                 Text(state.t("noSearchResults"))
                     .foregroundStyle(.secondary)
                 Spacer()
             } else {
-                List {
-                    ForEach(Catalog.categoryOrder, id: \.self) { category in
-                        let group = filteredItems.filter { $0.categoryKey == category }
-                        if !group.isEmpty {
-                            Section(state.t(category)) {
-                                ForEach(group) { item in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        ForEach(groups) { group in
+                            Section {
+                                ForEach(group.items) { item in
                                     itemRow(item)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 5)
+                                    Divider().padding(.leading, 42)
                                 }
+                            } header: {
+                                Text(state.t(group.id))
+                                    .font(.headline)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(.background)
                             }
                         }
                     }
@@ -122,8 +180,9 @@ struct ContentView: View {
                         .lineLimit(1).truncationMode(.middle)
                 }
                 Button(state.t("choose")) { state.chooseDestination() }
+                    .disabled(state.isBusy)
                 Spacer()
-                Text("\(state.t("selectedSummary")) \(state.selectedItems.count) · \(formatSize(state.selectedItems.reduce(0) { $0 + $1.totalSize }))")
+                Text("\(state.t("selectedSummary")) \(state.selectedItems.count) · \(state.formatSize(state.selectedTotalSize))")
                     .foregroundStyle(.secondary)
                 Button(state.t("startBackup")) {
                     if state.selectedRimeStale {
@@ -132,24 +191,41 @@ struct ContentView: View {
                         state.performBackup()
                     }
                 }
-                .keyboardShortcut(.defaultAction)
-                .disabled(state.isBusy || state.destinationURL == nil || state.selectedItems.isEmpty)
+                .disabled(state.isBusy || !state.snapshotIsValid || state.destinationURL == nil
+                          || state.selectedItems.isEmpty)
             }
             .padding(12)
         }
     }
 
-    /// Backup list filtered by the search field (name or path, case-insensitive).
-    private var filteredItems: [ScannedItem] {
-        let query = searchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return state.items }
-        return state.items.filter { item in
-            item.name.localizedCaseInsensitiveContains(query)
-                || item.id.localizedCaseInsensitiveContains(query)
-                || item.displayPaths.contains {
-                    $0.localizedCaseInsensitiveContains(query)
-                }
+    /// Filter and group once per view update, including localized names.
+    private var filteredGroups: [ItemGroup] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered: [ScannedItem]
+        if query.isEmpty {
+            filtered = state.items
+        } else {
+            filtered = state.items.filter { item in
+                item.name.localizedCaseInsensitiveContains(query)
+                    || state.itemName(item).localizedCaseInsensitiveContains(query)
+                    || item.id.localizedCaseInsensitiveContains(query)
+                    || item.displayPaths.contains {
+                        $0.localizedCaseInsensitiveContains(query)
+                    }
+            }
         }
+        let grouped = Dictionary(grouping: filtered, by: \.categoryKey)
+        var categories = Catalog.categoryOrder
+        let extra = grouped.keys.filter { !categories.contains($0) }.sorted()
+        categories.append(contentsOf: extra)
+        return categories.compactMap { category in
+            guard let items = grouped[category], !items.isEmpty else { return nil }
+            return ItemGroup(id: category, items: items)
+        }
+    }
+
+    private var filteredItems: [ScannedItem] {
+        filteredGroups.flatMap(\.items)
     }
 
     private func itemRow(_ item: ScannedItem) -> some View {
@@ -161,11 +237,13 @@ struct ContentView: View {
                     else { state.selectedIDs.remove(item.id) }
                 }))
                 .labelsHidden()
-                .disabled(!item.isSelectable)
+                .disabled(state.isBusy || !item.isSelectable)
+                .accessibilityLabel(
+                    "\(state.t("accessibility.backupToggle")): \(state.itemName(item))")
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text(item.name).fontWeight(.medium)
+                    Text(state.itemName(item)).fontWeight(.medium)
                     changeBadge(item)
                     if item.isEmpty {
                         badge(state.t("emptyDir"), color: .gray)
@@ -176,26 +254,36 @@ struct ContentView: View {
                     if item.files.contains(where: \.redacted) {
                         badge(state.t("redactedBadge"), color: .purple)
                     }
+                    if state.isLarge(item) {
+                        badge(state.t("largeItem"), color: .orange)
+                    }
                     if item.kind == .custom {
                         Button(state.t("removeCustom")) {
                             state.removeCustomItem(id: item.id)
                         }
                         .buttonStyle(.link)
                         .font(.caption)
+                        .disabled(state.isBusy)
                     }
                 }
                 Text(item.displayPaths.joined(separator: "  "))
                     .font(.caption).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
                 if let reason = item.unavailableReasonKey {
-                    Text(state.t(reason)).font(.caption).foregroundStyle(.red)
+                    Text(state.localizedIssue(reason)).font(.caption).foregroundStyle(.red)
                 }
                 if item.rimeSnapshotStale {
                     Label(state.t("rimeStale"), systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange)
                 }
+                ForEach(item.issues, id: \.self) { issue in
+                    Label(state.localizedIssue(issue), systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if !item.files.isEmpty || !item.directories.isEmpty {
-                    Text("\(item.files.count) \(state.t("filesCount")) · \(item.directories.count) \(state.t("directoriesCount")) · \(formatSize(item.totalSize))\(modifiedText(item))")
+                    Text("\(item.files.count) \(state.t("filesCount")) · \(item.directories.count) \(state.t("directoriesCount")) · \(state.formatSize(item.totalSize))\(modifiedText(item))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if !item.files.isEmpty {
@@ -206,7 +294,7 @@ struct ContentView: View {
                                     .font(.caption.monospaced())
                                     .lineLimit(1).truncationMode(.middle)
                                 Spacer()
-                                Text(formatSize(file.size))
+                                Text(state.formatSize(file.size))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -240,11 +328,7 @@ struct ContentView: View {
 
     private func modifiedText(_ item: ScannedItem) -> String {
         guard let date = item.latestModified else { return "" }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: L10n.isChinese(state.language) ? "zh_Hans" : "en_US")
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return " · \(state.t("modified")) \(formatter.string(from: date))"
+        return " · \(state.t("modified")) \(state.formatDate(date))"
     }
 
     // MARK: Restore tab
@@ -253,6 +337,9 @@ struct ContentView: View {
         VStack(spacing: 0) {
             HStack {
                 Button(state.t("chooseZip")) { state.chooseRestoreZip() }
+                if state.restoreSession != nil {
+                    Button(state.t("clearRestore")) { state.discardRestoreSession() }
+                }
                 Text(state.restoreSession?.zipURL.lastPathComponent ?? state.t("noZipChosen"))
                     .foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
@@ -264,7 +351,7 @@ struct ContentView: View {
             if let session = state.restoreSession {
                 HStack(spacing: 16) {
                     Text("\(state.t("fromMachine")): \(session.manifest.machineName)")
-                    Text("\(state.t("createdAt")): \(session.manifest.createdAt)")
+                    Text("\(state.t("createdAt")): \(state.formatTimestamp(session.manifest.createdAt))")
                     Spacer()
                 }
                 .font(.caption).foregroundStyle(.secondary)
@@ -277,29 +364,14 @@ struct ContentView: View {
                         .padding(.top, 4)
                 }
 
-                List(session.manifest.items) { item in
-                    HStack(alignment: .top, spacing: 10) {
-                        Toggle("", isOn: Binding(
-                            get: { state.restoreSelectedIDs.contains(item.id) },
-                            set: { on in
-                                if on { state.restoreSelectedIDs.insert(item.id) }
-                                else { state.restoreSelectedIDs.remove(item.id) }
-                            }))
-                            .labelsHidden()
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.name).fontWeight(.medium)
-                            Text(item.originalPaths.joined(separator: "  "))
-                                .font(.caption).foregroundStyle(.secondary)
-                                .lineLimit(1).truncationMode(.middle)
-                            Text("\(item.files.count) \(state.t("filesCount")) · \(formatSize(item.totalSize))")
-                                .font(.caption).foregroundStyle(.secondary)
-                            if !item.redactedFiles.isEmpty {
-                                Label(state.t("redactedBadge"),
-                                      systemImage: "eye.slash")
-                                    .font(.caption).foregroundStyle(.purple)
-                            }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(session.manifest.items) { item in
+                            restoreItemRow(item)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                            Divider().padding(.leading, 42)
                         }
-                        Spacer()
                     }
                 }
             } else {
@@ -311,17 +383,43 @@ struct ContentView: View {
             Divider()
             HStack {
                 Spacer()
-                Button(state.t("startRestore")) { showRestoreConfirm = true }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(state.isBusy || state.restoreSession == nil
-                              || state.restoreSelectedIDs.isEmpty)
+                Button(state.t("startRestore")) {
+                    restoreConfirmationSessionID = state.restoreSessionID
+                    showRestoreConfirm = restoreConfirmationSessionID != nil
+                }
+                .disabled(state.isBusy || state.restoreSessionID == nil
+                          || state.restoreSelectedIDs.isEmpty)
             }
             .padding(12)
         }
     }
 
-    private func formatSize(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    private func restoreItemRow(_ item: ManifestItem) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Toggle("", isOn: Binding(
+                get: { state.restoreSelectedIDs.contains(item.id) },
+                set: { on in
+                    if on { state.restoreSelectedIDs.insert(item.id) }
+                    else { state.restoreSelectedIDs.remove(item.id) }
+                }))
+                .labelsHidden()
+                .disabled(state.isBusy)
+                .accessibilityLabel(
+                    "\(state.t("accessibility.restoreToggle")): \(state.itemName(item))")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(state.itemName(item)).fontWeight(.medium)
+                Text(item.originalPaths.joined(separator: "  "))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                Text("\(item.files.count) \(state.t("filesCount")) · \(item.directories.count) \(state.t("directoriesCount")) · \(state.formatSize(item.totalSize))")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !item.redactedFiles.isEmpty {
+                    Label(state.t("redactedBadge"), systemImage: "eye.slash")
+                        .font(.caption).foregroundStyle(.purple)
+                }
+            }
+            Spacer()
+        }
     }
 }
 
@@ -335,6 +433,7 @@ struct SettingsView: View {
                 Text(state.t("language.zh")).tag(LanguagePreference.zhHans)
                 Text(state.t("language.en")).tag(LanguagePreference.en)
             }
+            .accessibilityLabel(state.t("language"))
         }
         .padding(20)
         .frame(width: 360)

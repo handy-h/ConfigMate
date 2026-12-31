@@ -15,6 +15,13 @@ xcuserdata/
 *.xcworkspace/xcuserdata/
 *.xcodeproj/xcuserdata/
 *.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcresult
+*.xccheckout
+.xcode.env.local
+*.profdata
+*.profraw
+TestResults/
+test-results/
 *.xcarchive
 *.app
 *.dSYM
@@ -42,3 +49,17 @@ Carthage/Build/
 
 # Backups produced by the app itself
 ConfigMate-*.zip
+
+# Local release / notarization products
+*.dmg
+checksums.txt
+release-notes.md
+*notarization*.zip
+notarytool-*.json
+*.p12
+*.p8
+*.keychain
+*.keychain-db
+
+# WorkBuddy workspace data
+.workbuddy/

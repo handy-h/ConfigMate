@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-enum Hashing {
+enum Hashing: Sendable {
     static func sha256(ofFileAt url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -22,13 +22,24 @@ enum Hashing {
         hex(SHA256.hash(data: Data(string.utf8)))
     }
 
-    /// Combined hash of an item: order-independent over (path, file hash) pairs.
+    /// Combined hash of an item: order-independent over (path, file hash)
+    /// pairs. Length-prefixing UTF-8 fields avoids delimiter ambiguity even
+    /// when paths contain tabs, newlines, or other control characters.
     static func itemHash(files: [(path: String, sha256: String)]) -> String {
-        let lines = files
-            .sorted { $0.path < $1.path }
-            .map { "\($0.path)\t\($0.sha256)" }
-            .joined(separator: "\n")
-        return sha256(of: lines)
+        var encoded = Data("ConfigMate-itemHash-v2\0".utf8)
+
+        func appendField(_ field: String) {
+            let bytes = Data(field.utf8)
+            var length = UInt64(bytes.count).bigEndian
+            withUnsafeBytes(of: &length) { encoded.append(contentsOf: $0) }
+            encoded.append(bytes)
+        }
+
+        for file in files.sorted(by: { $0.path < $1.path }) {
+            appendField(file.path)
+            appendField(file.sha256)
+        }
+        return hex(SHA256.hash(data: encoded))
     }
 
     private static func hex<D: Sequence>(_ digest: D) -> String where D.Element == UInt8 {
