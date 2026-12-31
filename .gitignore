@@ -1,0 +1,44 @@
+# macOS system files
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+Desktop.ini
+
+# Xcode
+DerivedData/
+build/
+*.xcuserstate
+xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcarchive
+*.app
+*.dSYM
+*.dSYM.zip
+*.ipa
+*.hmap
+*.moved-aside
+# Note: xcshareddata (shared schemes) is intentionally NOT ignored.
+
+# Swift Package Manager / CocoaPods / Carthage
+.build/
+.swiftpm/
+Pods/
+Carthage/Build/
+
+# Editors
+.idea/
+*.swp
+*~
+
+# Secrets / local environment
+.env
+.env.*
+!.env.example
+
+# Backups produced by the app itself
+ConfigMate-*.zip
