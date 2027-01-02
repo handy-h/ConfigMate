@@ -1,5 +1,7 @@
 # 配置管家 ConfigMate
 
+> **新版已发布**：ConfigMate 已用 Tauri 2 + Rust 重构为跨平台应用（macOS + Linux），请前往 [ConfigMate_Rust](https://github.com/handy-h/ConfigMate_Rust) 下载 v2.0.0。本仓库为 macOS SwiftUI 旧版，不再更新；旧版备份 zip 仍可被新版还原。
+
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
 
 macOS 原生应用（SwiftUI），自动扫描本机各工具的配置文件，勾选后打包备份为 zip；换新机或重装时可选择备份包、核对项目并确认还原。1.3.0 起新增「配置」页签，可图形化编辑常用工具的高频设置。简体中文 / English 双语界面，跟随系统语言，可在设置中手动切换。当前版本 1.3.0。

@@ -1,5 +1,7 @@
 # ConfigMate （配置管家）
 
+> **New version available**: ConfigMate has been rebuilt as a cross-platform app (macOS + Linux) with Tauri 2 + Rust. Download v2.0.0 from [ConfigMate_Rust](https://github.com/handy-h/ConfigMate_Rust). This repository is the legacy macOS SwiftUI version and is no longer updated; backup zips created by it can still be restored by the new version.
+
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
 
 A native macOS app (SwiftUI) that automatically scans config files of common tools and backs the ones you pick into a zip archive. On a new machine or after a reinstall, choose an archive, review its items, and confirm the restore. Bilingual UI (Simplified Chinese / English) following the system language, with a manual switch in Settings. Since 1.3.0, a Config tab edits common settings of popular tools graphically. Current version: 1.3.0.
